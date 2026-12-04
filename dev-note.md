@@ -75,6 +75,7 @@ Le STM32F730 ne peut pas démarrer directement en QSPI : au reset, la QSPI n'est
    - configure le MPU (mêmes régions que l'application, QSPI exécutable) ;
    - règle l'horloge à 216 MHz (copie exacte de `SystemClock_Config()` de l'application) ;
    - initialise la QSPI avec le BSP (`BSP_QSPI_Init()` puis `BSP_QSPI_EnableMemoryMappedMode()`, la séquence validée en v1) ;
+   - fait jusqu'à **3 tentatives**, avec 2 ms d'attente avant chacune. Juste après un reset, la flash QSPI ne répond pas toujours correctement à la première séquence d'initialisation (voir « Piège du premier démarrage » ci-dessous) ;
    - vérifie la table des vecteurs à 0x90000000 : pile initiale en RAM, et `Reset_Handler` en QSPI avec le bit Thumb ;
    - arrête le SysTick, désactive et acquitte toutes les IT du NVIC, positionne `VTOR = 0x90000000`, charge la pile (MSP) puis saute au `Reset_Handler` de l'application.
 2. **L'application**, liée à 0x90000000 (`STM32F730I8KX_FLASH.ld`) :
@@ -85,6 +86,17 @@ Le STM32F730 ne peut pas démarrer directement en QSPI : au reset, la QSPI n'est
    La mémoire FLASH interne n'apparaît plus dans le script de linker : rien de l'application ne peut écraser le bootloader.
 
 Le projet du bootloader est autonome : il contient sa propre copie des fichiers HAL, CMSIS et BSP QSPI dont il a besoin. Il est placé dans `ExtMem_Boot/`, un dossier que le build de l'application ignore (ses *source entries* se limitent à `Core`, `Drivers`, `Middlewares` et `USB_HOST`).
+
+### Piège du premier démarrage (corrigé)
+Première version du bootloader : une seule initialisation de la QSPI, lancée environ 1 ms après le reset. Résultat : LED verte en clignotement lent (« pas d'application valide ») et écran éteint. Pourtant, la flash contenait bien l'application : le debugger, qui lit la flash par le loader externe, montrait une table des vecteurs correcte à 0x90000000. Le processeur, lui, lisait autre chose en mode memory-mapped.
+
+Avec un délai et une nouvelle tentative, le démarrage fonctionne. La flash MX25L512 n'était donc pas encore prête au premier essai : après un reset ou une programmation, elle demande un temps de récupération. En v1, ce problème n'apparaissait pas, car `BSP_QSPI_Init()` n'était appelée qu'après toutes les initialisations CubeMX, plusieurs millisecondes plus tard.
+
+En cas de blocage, la variable `boot_diag` du bootloader (vue *Expressions*, en déboguant le projet ExtMem_Boot) donne :
+- les deux premiers mots lus en mode indirect et en mode memory-mapped ;
+- le nombre de tentatives ;
+- le code retour du BSP ;
+- le registre `QUADSPI->SR`.
 
 ### Ce que l'application ne doit plus faire
 - **Reconfigurer la QSPI** : ni `MX_QUADSPI_Init()`, ni `BSP_QSPI_Init()`, ni `HAL_QSPI_DeInit()`. Le processeur perdrait son code. Dans le `.ioc` (*Project Manager → Advanced Settings*), `MX_QUADSPI_Init` est réglé sur « Do Not Generate Function Call ». La fonction reste générée, et `(void)MX_QUADSPI_Init;` évite l'avertissement « defined but not used ».

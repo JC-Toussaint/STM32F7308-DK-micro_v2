@@ -35,6 +35,29 @@ static void LED_BlinkForever(GPIO_TypeDef *port, uint16_t pin, uint32_t period_m
 static uint32_t App_IsValid(void);
 static void App_Jump(void) __attribute__((noreturn));
 
+/* Diagnostic, lisible dans le debugger (vue Expressions : boot_diag) quand le
+   boot reste bloque :
+     sp_indirect / reset_indirect : 2 premiers mots de la QSPI lus en mode
+                                    indirect (commande READ explicite)
+     sp_mapped   / reset_mapped   : les memes mots lus en mode memory-mapped
+     attempts                     : nombre de tentatives d'initialisation
+     qspi_status                  : dernier code retour BSP_QSPI_xxx (0 = OK)
+     qspi_sr                      : registre QUADSPI->SR a la fin */
+typedef struct
+{
+  uint32_t sp_indirect;
+  uint32_t reset_indirect;
+  uint32_t sp_mapped;
+  uint32_t reset_mapped;
+  uint32_t attempts;
+  uint32_t qspi_status;
+  uint32_t qspi_sr;
+} BootDiag_t;
+
+volatile BootDiag_t boot_diag;
+
+#define BOOT_QSPI_ATTEMPTS  3U
+
 /**
   * @brief  Point d'entree du bootloader.
   */
@@ -50,13 +73,47 @@ int main(void)
   LED_Init();
 
   /* QSPI : mode QPI, adresses sur 4 octets, puis projection a 0x90000000.
-     Meme sequence que celle validee dans le projet v1 (BSP ST). */
-  if ((BSP_QSPI_Init() != QSPI_OK) || (BSP_QSPI_EnableMemoryMappedMode() != QSPI_OK))
+     Meme sequence que celle validee dans le projet v1 (BSP ST).
+     Plusieurs tentatives : la flash peut sortir d'un reset ou d'une
+     programmation et ne pas repondre correctement du premier coup. */
+  uint32_t valid = 0U;
+  for (uint32_t attempt = 1U; (attempt <= BOOT_QSPI_ATTEMPTS) && !valid; attempt++)
+  {
+    uint32_t vec[2] = {0U, 0U};
+    uint8_t  status;
+
+    boot_diag.attempts = attempt;
+    HAL_Delay(2U);
+
+    status = BSP_QSPI_Init();
+    if (status == QSPI_OK)
+    {
+      /* Lecture en mode indirect, pour comparer avec le mode memory-mapped */
+      status = BSP_QSPI_Read((uint8_t *)vec, 0U, sizeof(vec));
+      boot_diag.sp_indirect    = vec[0];
+      boot_diag.reset_indirect = vec[1];
+    }
+    if (status == QSPI_OK)
+    {
+      status = BSP_QSPI_EnableMemoryMappedMode();
+    }
+    boot_diag.qspi_status = status;
+    boot_diag.qspi_sr     = QUADSPI->SR;
+
+    if (status == QSPI_OK)
+    {
+      const volatile uint32_t *mapped = (const volatile uint32_t *)APPLICATION_ADDRESS;
+      boot_diag.sp_mapped    = mapped[0];
+      boot_diag.reset_mapped = mapped[1];
+      valid = App_IsValid();
+    }
+  }
+
+  if (boot_diag.qspi_status != QSPI_OK)
   {
     LED_BlinkForever(LD2_GPIO_Port, LD2_Pin, 50U);
   }
-
-  if (!App_IsValid())
+  if (!valid)
   {
     LED_BlinkForever(LD2_GPIO_Port, LD2_Pin, 500U);
   }
