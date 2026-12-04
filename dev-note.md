@@ -98,7 +98,7 @@ Le projet du bootloader est autonome : il contient sa propre copie des fichiers 
 - **Bootloader** (une seule fois) : `scripts\flash_boot.bat`, ou la config de debug `STM32F7308-DK-ExtMem_Boot`.
 - **Application** : `scripts\flash_app.bat`, ou la config de debug `STM32F7308-DK-micro_v2`, qui est préréglée ainsi :
   - *Debugger → External loaders* : `MX25L512G_STM32F7308-DISCO.stldr`. Le chemin du fichier se trouve dans le `.launch` ; il faut l'adapter si la version de CubeIDE change ;
-  - *Startup → Program Counter* : « Specified vector table » = `0x08000000`. Après un `load`, GDB place le PC sur le point d'entrée de l'ELF, c'est-à-dire le `Reset_Handler` en QSPI, alors que la QSPI n'est pas encore mappée. Avec ce réglage, CubeIDE lit le vecteur de reset du bootloader et démarre par lui. Le bootloader saute ensuite à l'application, qui s'arrête sur `main`.
+  - *Startup → Program Counter* : « Specified vector table » = `08000000` (sans `0x` : CubeIDE l'ajoute). Après un `load`, GDB place le PC sur le point d'entrée de l'ELF, c'est-à-dire le `Reset_Handler` en QSPI, alors que la QSPI n'est pas encore mappée. Avec ce réglage, CubeIDE lit le vecteur de reset du bootloader et démarre par lui. Le bootloader saute ensuite à l'application, qui s'arrête sur `main`.
   - Les points d'arrêt en QSPI sont des points d'arrêt matériels : le Cortex-M7 en propose 8 au maximum.
 
 Si la config de debug ne parvient pas à programmer la QSPI, il reste la méthode éprouvée en v1 : `flash_app.bat`, puis une session de debug avec *Download* décoché dans *Startup → Load Image and Symbols*.

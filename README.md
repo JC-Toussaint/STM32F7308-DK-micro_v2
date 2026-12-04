@@ -78,7 +78,7 @@ Lancer `scripts\flash_boot.bat`, ou dans CubeIDE la configuration de debug `STM3
 
 **Depuis CubeIDE** : la configuration de debug `STM32F7308-DK-micro_v2.launch` est déjà réglée :
 - *Debugger → External loaders* : `MX25L512G_STM32F7308-DISCO.stldr`, pour écrire dans la QSPI ;
-- *Startup → Program Counter* : « Specified vector table » = `0x08000000`, pour qu'après le téléchargement le processeur démarre par le bootloader et non directement dans la QSPI, qui n'est pas encore mappée à ce moment-là.
+- *Startup → Program Counter* : « Specified vector table » = `08000000` (sans `0x` : CubeIDE l'ajoute), pour qu'après le téléchargement le processeur démarre par le bootloader et non directement dans la QSPI, qui n'est pas encore mappée à ce moment-là.
 
 **En ligne de commande** : lancer `scripts\flash_app.bat`, qui exécute la commande ci-dessous.
 
