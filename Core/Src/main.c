@@ -26,7 +26,6 @@
 #include <string.h>
 #include "stm32f7308_discovery_lcd.h"
 #include "stm32f7308_discovery_audio.h"
-#include "stm32f7308_discovery_qspi.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -96,12 +95,8 @@ static int16_t mic_buffer[MIC_BUFFER_SIZE] __attribute__((aligned(32)));
 static volatile uint16_t mic_peak[MIC_NB_CHANNELS];
 static volatile uint8_t  mic_data_ready = 0;
 
-/* Signature ecrite a la fois en QSPI et en flash interne : si elles different,
-   la QSPI n'a pas ete programmee (loader externe absent, contenu d'usine).
-   A incrementer si on modifie le contenu de la section QSPI. */
-#define BUILD_ID  "QSPI-DATA-v1"
-QSPI_DATA __attribute__((used)) static const char qspi_build_id[] = BUILD_ID;
-static const char flash_build_id[] = BUILD_ID;
+/* Table des vecteurs de l'application, en tete de la QSPI (startup_stm32f730i8kx.s) */
+extern uint32_t g_pfnVectors[];
 
 static const char *const mic_label[MIC_NB_CHANNELS] = { "M1", "M2", "M3", "M4" };
 static const uint16_t    mic_color[MIC_NB_CHANNELS] = { LCD_COLOR_GREEN, LCD_COLOR_CYAN,
@@ -138,8 +133,6 @@ void MX_USB_HOST_Process(void);
 
 /* USER CODE BEGIN PFP */
 static void MPU_Config_FMC(void);
-static void App_QSPI_Init(void);
-static uint8_t App_QSPI_CheckContent(void);
 static void App_LCD_Init(void);
 static uint8_t App_Mic_Init(void);
 static void App_Mic_ProcessHalf(const int16_t *buf);
@@ -159,11 +152,24 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  /* Application executee depuis la flash QSPI (XIP). Le bootloader ExtMem_Boot
+     (flash interne) a deja configure l'horloge, le MPU et la QSPI en mode
+     memory-mapped. La table des vecteurs est en tete de la QSPI (0x90000000) :
+     le boot positionne deja VTOR, on le refait ici par securite. */
+  SCB->VTOR = (uint32_t)g_pfnVectors;
+  __DSB();
   /* USER CODE END 1 */
 
   /* MPU Configuration--------------------------------------------------------*/
   MPU_Config();
+
+  /* Enable the CPU Cache */
+
+  /* Enable I-Cache---------------------------------------------------------*/
+  SCB_EnableICache();
+
+  /* Enable D-Cache---------------------------------------------------------*/
+  SCB_EnableDCache();
 
   /* MCU Configuration--------------------------------------------------------*/
 
@@ -173,8 +179,10 @@ int main(void)
   /* USER CODE BEGIN Init */
   /* Le MPU_Config() genere par CubeMX interdit tout acces a 0x60000000-0xDFFFFFFF
      (protection contre les acces speculatifs). Il faut rouvrir la zone FMC
-     (ecran LCD + PSRAM) et la flash QSPI, sinon le premier acces provoque un
-     MemManage fault. */
+     (ecran LCD + PSRAM) et la flash QSPI ou s'execute le code, sinon le premier
+     acces provoque un MemManage fault. Le bootloader a configure les memes
+     regions : c'est ce qui permet au code de continuer a s'executer en QSPI
+     entre MPU_Config() et MPU_Config_FMC(). */
   MPU_Config_FMC();
   /* USER CODE END Init */
 
@@ -197,7 +205,6 @@ int main(void)
   MX_I2C1_Init();
   MX_I2C2_Init();
   MX_I2C3_Init();
-  MX_QUADSPI_Init();
   MX_SAI2_Init();
   MX_SPI1_Init();
   MX_SPI2_Init();
@@ -218,21 +225,10 @@ int main(void)
   HAL_SAI_DeInit(&hsai_BlockB2);
   HAL_SAI_DeInit(&hsai_BlockA2);
 
-  /* ---- Flash QSPI en mode memory-mapped : doit preceder tout affichage,
-          car les polices de caracteres sont stockees en QSPI ---- */
-  App_QSPI_Init();
-  if (!App_QSPI_CheckContent())
-  {
-    /* QSPI non programmee ou perimee : ecran rouge + LD2 clignote lentement.
-       -> Activer le loader externe MX25L512G_STM32F7308-DISCO et reflasher. */
-    BSP_LCD_Init();
-    BSP_LCD_Clear(LCD_COLOR_RED);
-    while (1)
-    {
-      HAL_GPIO_TogglePin(SYS_LD_USER2_GPIO_Port, SYS_LD_USER2_Pin);
-      HAL_Delay(500);
-    }
-  }
+  /* La QSPI est deja en mode memory-mapped (bootloader) : le code s'y execute.
+     Ne JAMAIS la reconfigurer ici (MX_QUADSPI_Init, BSP_QSPI_Init, HAL_QSPI_DeInit...),
+     sinon le processeur perd son code et plante. */
+  (void)MX_QUADSPI_Init;   /* genere par CubeMX mais volontairement non appele */
 
   /* ---- Ecran : "Hello World" ---- */
   App_LCD_Init();
@@ -1499,7 +1495,8 @@ static void MX_GPIO_Init(void)
   *         - 0x64000000 : ecran LCD ST7789H2 (FMC NE2) en memoire "Device"
   *           (acces ordonnes, pas de fusion d'ecritures ni de lecture speculative)
   *         - 0x60000000 : PSRAM 512 Ko (FMC NE1), memoire normale non cacheable
-  *         - 0x90000000 : flash QSPI MX25L512 64 Mo, memoire normale en lecture seule
+  *         - 0x90000000 : flash QSPI MX25L512 64 Mo, memoire normale en lecture seule,
+  *           executable (le code de l'application s'y execute)
   *         - 0xA0000000 : registres de controle FMC (0xA0000000) et QUADSPI (0xA0001000)
   *           en memoire "Device" (sans cette region, MX_FMC_Init() part en MemManage)
   *         Les numeros de region > 0 sont prioritaires sur la region 0 "no access".
@@ -1534,13 +1531,14 @@ static void MPU_Config_FMC(void)
   MPU_InitStruct.IsBufferable     = MPU_ACCESS_BUFFERABLE;     /* TEX0 C0 B1 = Device */
   HAL_MPU_ConfigRegion(&MPU_InitStruct);
 
-  /* Flash QSPI (memory-mapped) : lecture seule, pas d'execution de code */
+  /* Flash QSPI (memory-mapped) : code et constantes de l'application (XIP).
+     Lecture seule, EXECUTABLE, cacheable write-through. */
   MPU_InitStruct.Number           = MPU_REGION_NUMBER3;
   MPU_InitStruct.BaseAddress      = 0x90000000;
   MPU_InitStruct.Size             = MPU_REGION_SIZE_64MB;
   MPU_InitStruct.TypeExtField     = MPU_TEX_LEVEL0;
   MPU_InitStruct.AccessPermission = MPU_REGION_PRIV_RO_URO;
-  MPU_InitStruct.DisableExec      = MPU_INSTRUCTION_ACCESS_DISABLE;
+  MPU_InitStruct.DisableExec      = MPU_INSTRUCTION_ACCESS_ENABLE;
   MPU_InitStruct.IsShareable      = MPU_ACCESS_NOT_SHAREABLE;
   MPU_InitStruct.IsCacheable      = MPU_ACCESS_CACHEABLE;      /* TEX0 C1 B0 = write-through */
   MPU_InitStruct.IsBufferable     = MPU_ACCESS_NOT_BUFFERABLE;
@@ -1559,47 +1557,6 @@ static void MPU_Config_FMC(void)
   HAL_MPU_ConfigRegion(&MPU_InitStruct);
 
   HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
-}
-
-/**
-  * @brief  Initialise la flash QSPI MX25L512 (mode QPI, adresses 4 octets) et
-  *         la projette en lecture a l'adresse 0x90000000 (section .qspi_rodata).
-  *         Le BSP reprend la main sur le peripherique QUADSPI configure par CubeMX.
-  */
-static void App_QSPI_Init(void)
-{
-  HAL_QSPI_DeInit(&hqspi);
-
-  if ((BSP_QSPI_Init() != QSPI_OK) || (BSP_QSPI_EnableMemoryMappedMode() != QSPI_OK))
-  {
-    /* Sans QSPI pas de polices : on fait clignoter rapidement LD2 */
-    while (1)
-    {
-      HAL_GPIO_TogglePin(SYS_LD_USER2_GPIO_Port, SYS_LD_USER2_Pin);
-      HAL_Delay(50);
-    }
-  }
-}
-
-/**
-  * @brief  Verifie que le contenu de la QSPI correspond a ce firmware.
-  *         Lecture via pointeurs volatile : le compilateur ne doit pas
-  *         "simplifier" la comparaison de deux constantes identiques.
-  * @retval 1 si la signature QSPI est identique a celle de la flash interne
-  */
-static uint8_t App_QSPI_CheckContent(void)
-{
-  const volatile char *q = qspi_build_id;
-  const volatile char *f = flash_build_id;
-
-  for (uint32_t i = 0; i < sizeof(flash_build_id); i++)
-  {
-    if (q[i] != f[i])
-    {
-      return 0;
-    }
-  }
-  return 1;
 }
 
 /**
@@ -1693,14 +1650,23 @@ static void App_Mic_ProcessHalf(const int16_t *buf)
   mic_data_ready = 1;
 }
 
-/* Callbacks appeles par le BSP audio depuis l'IT DMA2_Stream6 */
+/* Callbacks appeles par le BSP audio depuis l'IT DMA2_Stream6.
+   Le D-cache est actif : le DMA ecrit en RAM sans passer par le cache, il faut
+   donc invalider le demi-buffer avant de le lire, sinon le CPU peut relire
+   d'anciennes valeurs. (Sans effet si le buffer est en DTCM, zone non cachee,
+   mais indispensable s'il est en SRAM1/SRAM2.) Le buffer est aligne sur 32
+   octets et chaque moitie fait un multiple de 32 octets (ligne de cache). */
+#define MIC_HALF_BYTES  ((int32_t)(MIC_BUFFER_SIZE / 2U * sizeof(int16_t)))
+
 void BSP_AUDIO_IN_HalfTransfer_CallBack(void)
 {
+  SCB_InvalidateDCache_by_Addr((uint32_t *)&mic_buffer[0], MIC_HALF_BYTES);
   App_Mic_ProcessHalf(&mic_buffer[0]);
 }
 
 void BSP_AUDIO_IN_TransferComplete_CallBack(void)
 {
+  SCB_InvalidateDCache_by_Addr((uint32_t *)&mic_buffer[MIC_BUFFER_SIZE / 2U], MIC_HALF_BYTES);
   App_Mic_ProcessHalf(&mic_buffer[MIC_BUFFER_SIZE / 2U]);
 }
 

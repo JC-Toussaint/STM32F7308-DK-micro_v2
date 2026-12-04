@@ -46,9 +46,10 @@ extern "C" {
 
 /* Exported macro ------------------------------------------------------------*/
 /* USER CODE BEGIN EM */
-/* Place une constante en flash QSPI externe (0x90000000, mode memory-mapped).
- * Ex. : QSPI_DATA const uint8_t mon_image[] = { ... };
- * Ces donnees ne sont lisibles qu'apres BSP_QSPI_EnableMemoryMappedMode(). */
+/* Place une constante en tete de la flash QSPI externe (0x90000000).
+ * Depuis la v2, TOUTES les constantes (const) et tout le code sont deja en QSPI :
+ * cette macro ne sert plus qu'a regrouper certaines donnees en debut de section.
+ * Ex. : QSPI_DATA const uint8_t mon_image[] = { ... }; */
 #define QSPI_DATA  __attribute__((section(".qspi_rodata")))
 /* USER CODE END EM */
 
